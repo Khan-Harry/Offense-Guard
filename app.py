@@ -14,6 +14,8 @@ import os
 import json
 import jwt
 import re
+import math
+from collections import Counter
 from datetime import datetime, timedelta
 from functools import wraps
 from pymongo import MongoClient
@@ -339,6 +341,177 @@ def load_all_models():
 # Load models on server boot
 load_all_models()
 
+# ==============================================================================
+# MEANINGFULNESS / GIBBERISH INPUT VALIDATOR
+# ==============================================================================
+_BASE_KNOWN_WORDS = {
+    # Common English conversational & functional words
+    'hi', 'hey', 'hello', 'bye', 'goodbye', 'ok', 'okay', 'yes', 'no', 'yeah', 'yep', 'nope',
+    'please', 'thanks', 'thank', 'sorry', 'excuse', 'welcome', 'fine', 'good', 'bad', 'nice',
+    'great', 'best', 'better', 'worst', 'love', 'like', 'hate', 'happy', 'sad', 'angry',
+    'what', 'why', 'how', 'when', 'where', 'who', 'whom', 'whose', 'which', 'that', 'this',
+    'these', 'those', 'there', 'here', 'with', 'from', 'into', 'about', 'after', 'before',
+    'will', 'would', 'could', 'should', 'can', 'may', 'might', 'must', 'have', 'has', 'had',
+    'are', 'was', 'were', 'been', 'being', 'does', 'did', 'done', 'doing', 'make', 'made',
+    'know', 'think', 'want', 'need', 'feel', 'look', 'seem', 'give', 'take', 'come', 'came',
+    'going', 'went', 'gone', 'time', 'today', 'tomorrow', 'yesterday', 'morning', 'night',
+    'day', 'week', 'month', 'year', 'work', 'home', 'house', 'school', 'college', 'university',
+    'friend', 'friends', 'family', 'mother', 'father', 'brother', 'sister', 'people', 'person',
+    'man', 'woman', 'boy', 'girl', 'child', 'children', 'world', 'life', 'name', 'word', 'words',
+    'sentence', 'sentences', 'meaning', 'meaningful', 'language', 'urdu', 'english', 'roman',
+    'pakistan', 'lahore', 'karachi', 'islamabad', 'phone', 'mobile', 'computer', 'keyboard',
+    'app', 'system', 'project', 'test', 'testing', 'message', 'chat', 'help', 'stop', 'start',
+    'in', 'on', 'at', 'to', 'of', 'is', 'it', 'he', 'she', 'we', 'me', 'my', 'by', 'up', 'us',
+    'am', 'an', 'as', 'be', 'do', 'go', 'if', 'or', 'so', 'oh', 'the', 'and', 'for', 'not', 'but',
+    'you', 'your', 'they', 'them', 'their', 'our', 'his', 'her', 'its', 'all', 'some', 'any',
+    'very', 'much', 'many', 'more', 'most', 'only', 'just', 'also', 'well', 'now', 'then',
+    # Common 2-3 char Roman Urdu & texting words
+    'ha', 'ho', 'hu', 'ki', 'ka', 'ke', 'ko', 'se', 'ne', 'pe', 'ye', 'wo', 'tu', 'jo',
+    'ab', 'jb', 'kb', 'tb', 'sb', 'ji', 'na', 'ni', 'le', 'de', 're', 'ya', 'ky', 'sy', 'py',
+    'hai', 'hain', 'he', 'hay', 'hun', 'hoon', 'tha', 'the', 'thi', 'kya', 'kyun', 'kese', 'kaise',
+    'kahan', 'kab', 'kaun', 'kon', 'haan', 'han', 'nahi', 'nahin', 'nai', 'theek', 'thik',
+    'acha', 'accha', 'achi', 'boht', 'bahut', 'bohot', 'salam', 'alaikum', 'shukriya',
+    'alhamdulillah', 'inshallah', 'mashallah', 'subhanallah', 'khuda', 'hafiz', 'allah',
+    'bc', 'mc', 'idk', 'omg', 'btw', 'brb', 'pls', 'thx', 'lol', 'wtf', 'ai', 'ml', 'fyp',
+    'jk', 'gm', 'gn', 'np', 'yr', 'bro', 'sis', 'mama', 'baba', 'dada', 'nana', 'papa', 'haha', 'hehe'
+}
+
+_KEYBOARD_ROWS = [
+    'qwertyuiop', 'asdfghjkl', 'zxcvbnm',
+    'poiuytrewq', 'lkjhgfdsa', 'mnbvcxz'
+]
+
+_KNOWN_WORDS_CACHE = set(_BASE_KNOWN_WORDS)
+_CHAR_BIGRAMS = Counter()
+_CHAR_TRIGRAMS = Counter()
+_TOTAL_BIGRAMS = 1
+
+def _init_meaningfulness_stats():
+    global _KNOWN_WORDS_CACHE, _CHAR_BIGRAMS, _CHAR_TRIGRAMS, _TOTAL_BIGRAMS
+    words = set(_BASE_KNOWN_WORDS)
+    if vectorizer is not None and hasattr(vectorizer, 'vocabulary_'):
+        for term in vectorizer.vocabulary_:
+            for w in re.findall(r'[a-z]+', str(term).lower()):
+                if len(w) >= 2:
+                    words.add(w)
+    _KNOWN_WORDS_CACHE = words
+    bi = Counter()
+    tri = Counter()
+    for w in words:
+        pw = '^' + w + '$'
+        for i in range(len(pw) - 1):
+            bi[pw[i:i + 2]] += 1
+        for i in range(len(pw) - 2):
+            tri[pw[i:i + 3]] += 1
+    _CHAR_BIGRAMS = bi
+    _CHAR_TRIGRAMS = tri
+    _TOTAL_BIGRAMS = max(sum(bi.values()), 1)
+
+_init_meaningfulness_stats()
+
+def _is_gibberish_token(tok, extra_known=None):
+    t = tok.lower().strip()
+    if not t:
+        return True
+    if t in _KNOWN_WORDS_CACHE or (extra_known and t in extra_known):
+        return False
+
+    # Urdu / Arabic script validation
+    if re.search(r'[\u0600-\u06FF]', t):
+        urdu_chars = re.findall(r'[\u0600-\u06FF]', t)
+        if len(urdu_chars) >= 4 and (len(set(urdu_chars)) == 1 or re.search(r'(.)\1{3,}', t)):
+            return True
+        return False
+
+    # Mixed digits and letters (allow standard ordinals 1st/2nd/3rd/4th and 3d/4g/5g)
+    if re.search(r'\d', t) and re.search(r'[a-z]', t):
+        if re.fullmatch(r'\d+(st|nd|rd|th|s|k|m|b)', t) or re.fullmatch(r'[1-9][dg]', t):
+            return False
+        return True
+
+    if not re.search(r'[a-z]', t):
+        return True
+
+    alpha = re.sub(r'[^a-z]', '', t)
+    if len(alpha) <= 1:
+        return True
+
+    # Repeated character mash (e.g., "aaaaaa", "ababab") while allowing normal laughs
+    if re.search(r'(.)\1{3,}', alpha):
+        return True
+    if len(alpha) >= 4 and len(set(alpha)) <= 2 and not re.fullmatch(r'(ha)+h?|(he)+h?', alpha):
+        return True
+
+    # Keyboard row sequences (3+ contiguous keys on standard QWERTY rows)
+    if len(alpha) >= 3:
+        for row in _KEYBOARD_ROWS:
+            for i in range(len(alpha) - 2):
+                if alpha[i:i + 3] in row:
+                    return True
+
+    # Must contain at least one vowel/semi-vowel if length >= 3
+    if len(alpha) >= 3 and not re.search(r'[aeiouy]', alpha):
+        return True
+
+    # 2-char unknown token without vowel
+    if len(alpha) == 2 and not re.search(r'[aeiouy]', alpha):
+        return True
+
+    # Excessive consonant clusters after collapsing common Roman Urdu / English digraphs
+    collapsed = re.sub(r'(sh|ch|kh|gh|th|ph|bh|dh|jh|zh|ck|ng|qu)', 'C', alpha)
+    if re.search(r'[^aeiouy]{4,}', collapsed):
+        return True
+
+    # Phonotactic / character n-gram plausibility against English + Roman Urdu vocabulary
+    if len(alpha) >= 4 and _TOTAL_BIGRAMS > 100:
+        pw = '^' + alpha + '$'
+        avg_bi = sum(
+            math.log((_CHAR_BIGRAMS[pw[i:i + 2]] + 0.5) / (_TOTAL_BIGRAMS + 400))
+            for i in range(len(pw) - 1)
+        ) / (len(pw) - 1)
+        tri_total = len(pw) - 2
+        tri_zero = sum(1 for i in range(tri_total) if _CHAR_TRIGRAMS[pw[i:i + 3]] == 0)
+        unseen_ratio = tri_zero / tri_total if tri_total > 0 else 0
+        if avg_bi < -6.65 or (unseen_ratio >= 0.55 and avg_bi < -6.2) or unseen_ratio >= 0.75:
+            return True
+
+    return False
+
+def is_meaningless_input(text, extra_known=None):
+    """
+    Detect gibberish, keyboard mashing, or random alphanumeric noise
+    such as 'kjdsfjoiew', '3243hnlk', '3445fewih jvoi kjfdsifi fisiu23 234 oijfi'.
+    """
+    if not text or not text.strip():
+        return True
+    cleaned_basic = re.sub(r'http\S+|www\S+|https\S+', '', str(text)).strip()
+    tokens = re.findall(r'[\w\u0600-\u06FF]+', cleaned_basic.lower())
+    if not tokens:
+        return True
+
+    # Reject single 1-letter Latin inputs like "x" or "a"
+    alpha_and_urdu = re.findall(r'[a-z\u0600-\u06FF]', cleaned_basic.lower())
+    if len(alpha_and_urdu) < 2:
+        return True
+
+    meaningful_count = 0
+    gibberish_count = 0
+    for tok in tokens:
+        if re.fullmatch(r'\d+', tok):
+            continue
+        if _is_gibberish_token(tok, extra_known=extra_known):
+            gibberish_count += 1
+        else:
+            meaningful_count += 1
+
+    if meaningful_count == 0:
+        return True
+    if gibberish_count > meaningful_count and meaningful_count <= 1:
+        return True
+    if gibberish_count >= 2 and (gibberish_count / (meaningful_count + gibberish_count)) >= 0.6:
+        return True
+    return False
+
 def clean_text_for_context(text):
     if not text:
         return ""
@@ -587,6 +760,26 @@ def predict_text_multi_model(text):
         'دادی', 'نانا', 'نانی', 'پوتا', 'پوتی', 'نواسہ', 'نواسی', 'بیٹا', 'بیٹی', 'اولاد', 
         'بھابھی', 'شوہر', 'بیوی', 'خاندان'
     }
+
+    domain_known = (
+        COMMON_NAMES | NOBLE_PRAISE_ANIMALS | PEJORATIVE_ANIMALS | ACTUAL_BIOLOGICAL_ANIMALS |
+        ALL_ANIMAL_WORDS | PRAISE_DESCRIPTORS | HUMAN_TARGET_PRONOUNS | BEREAVEMENT_KEYWORDS |
+        FAMILY_KINSHIP_WORDS | {w for ab in EXPLICIT_ABUSE for w in ab.split()}
+    )
+    if not has_explicit_abuse and is_meaningless_input(text, extra_known=domain_known):
+        return {
+            'text': text,
+            'prediction': 'invalid',
+            'is_meaningless': True,
+            'confidence': 0.0,
+            'model_used': 'Input Meaningfulness Validator',
+            'models_scores': {},
+            'flagged_word': '',
+            'flagged_words': [],
+            'context_override': True,
+            'message': 'Please enter some meaningful words or sentences.',
+            'timestamp': datetime.utcnow().isoformat()
+        }
 
     models_scores = {}
     probs = {}
@@ -1525,6 +1718,8 @@ def runtime_check():
         
         return jsonify({
             'is_offensive': result['prediction'] == 'offensive',
+            'is_meaningless': result.get('is_meaningless', False),
+            'message': result.get('message', ''),
             'confidence': result['confidence'],
             'models_scores': result.get('models_scores', {}),
             'flagged_word': result.get('flagged_word', ''),
@@ -1609,8 +1804,8 @@ def predict():
         # 3. Multi-Model Context-Aware Evaluation
         result = predict_text_multi_model(text)
 
-        # 4. Log prediction to DB for history
-        if predictions_col is not None:
+        # 4. Log prediction to DB for history (skip meaningless/invalid inputs)
+        if predictions_col is not None and not result.get('is_meaningless') and result.get('prediction') != 'invalid':
             try:
                 log_item = result.copy()
                 log_item['username'] = username
