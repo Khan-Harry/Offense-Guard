@@ -353,6 +353,7 @@ def clean_text_for_context(text):
     text = re.sub(r'\bghadha\b', 'gadha', text, flags=re.IGNORECASE)
     text = re.sub(r'\bkhota\b', 'gadha', text, flags=re.IGNORECASE)
     text = re.sub(r'\bkuttay\b', 'kutta', text, flags=re.IGNORECASE)
+    text = re.sub(r'\b(kutty|kutey|kuty)\b', 'kutte', text, flags=re.IGNORECASE)
     text = re.sub(r'\bkameenay\b', 'kameena', text, flags=re.IGNORECASE)
     text = re.sub(r'\s+', ' ', text).strip()
     return text
@@ -408,7 +409,7 @@ def predict_text_multi_model(text):
 
     # 2. Pejorative animal slurs (when directed at humans or actions, used as insults):
     PEJORATIVE_ANIMALS = {
-        'kutta', 'kutte', 'kutto', 'kutti', 'kuttay', 'kuto',
+        'kutta', 'kutte', 'kutto', 'kutti', 'kuttay', 'kutty', 'kutey', 'kuty', 'kuta', 'kuto',
         'gadha', 'gadhe', 'gadho', 'ghadha', 'ghadhe', 'khota', 'khote',
         'suar', 'suwar', 'ullu', 'bandar', 'chirkut', 'kanjar', 'bakra', 'bakre',
         'janwar', 'janwaron', 'janwaro', 'janwaroon', 'janwer',
@@ -439,7 +440,8 @@ def predict_text_multi_model(text):
 
     # Actual biological animal species (for zoological context verification):
     ACTUAL_BIOLOGICAL_ANIMALS = {
-        'kutta', 'kutti', 'kutte', 'kuttay', 'billi', 'billa', 'billiyan', 
+        'kutta', 'kutti', 'kutte', 'kuttay', 'kutty', 'kutey', 'kuty', 'kuta',
+        'billi', 'billa', 'billiyan', 
         'sher', 'cheeta', 'hathi', 'ghoda', 'ghode', 'gadha', 'gadhe', 'khota',
         'suar', 'suwar', 'bakra', 'bakri', 'bakray', 'gay', 'gaaye', 'bhains',
         'oonth', 'bail', 'lomri', 'bheriya', 'bandar', 'hiran', 'bulbul', 'shaheen', 'chirya', 'machhli',
@@ -463,18 +465,21 @@ def predict_text_multi_model(text):
         'کاٹتا', 'گوشت خور', 'گھاس', 'دودھ دینے والا', 'چڑیا گھر'
     ]
 
-    # 4. Praise / Compliment / Positive context descriptors:
-    PRAISE_DESCRIPTORS = [
-        'bahadur', 'diler', 'shandar', 'shaandaar', 'zindadil', 'behtreen', 
-        'zabardast', 'kamal', 'kamaal', 'pyara', 'pyari', 'wafadar', 'madadgar', 
+    # 4. Praise / Compliment / Positive context descriptors (word-level to avoid substring bugs like 'ache' in 'bache'):
+    PRAISE_DESCRIPTORS = {
+        'bahadur', 'diler', 'shandar', 'shaandaar', 'zindadil', 'behtreen', 'behtareen',
+        'zabardast', 'kamal', 'kamaal', 'pyar', 'pyara', 'pyari', 'pyare', 'pyaray', 'pyary',
+        'piyar', 'piyara', 'piyari', 'piyare', 'piyaray', 'piyary', 'wafadar', 'madadgar', 
         'masoom', 'shareef', 'fakhr', 'proud', 'hero', 'champ', 'superstar', 
-        'acha', 'accha', 'achi', 'acchi', 'good', 'great', 'brave', 'strong', 
+        'acha', 'accha', 'achi', 'acchi', 'ache', 'achay', 'achhe', 'achhay', 'achy',
+        'good', 'great', 'brave', 'strong', 'lovely', 'beautiful',
         'loyal', 'cute', 'sweet', 'kind', 'honest', 'larte', 'larta', 'larhte', 
-        'larhta', 'hifazat', 'bachaya', 'pyar', 'muhabbat', 'pasand', 'khoobsurat', 'khubsurat',
-        'بہادر', 'دلیر', 'شاندار', 'زندہ دل', 'بہترین', 'زبردست', 'کمال', 'پیارا', 'پیاری', 
+        'larhta', 'hifazat', 'bachaya', 'muhabbat', 'pasand', 'khoobsurat', 'khubsurat',
+        'بہادر', 'دلیر', 'شاندار', 'بہترین', 'زبردست', 'کمال', 'پیارا', 'پیاری', 'پیارے',
         'وفادار', 'مددگار', 'معصوم', 'شریف', 'فخر', 'اچھا', 'اچھی', 'اچھے', 'خوبصورت', 
-        'محبت', 'پیار', 'پسند', 'حفاظت', 'بچایا'
-    ]
+        'محبت', 'پیار', 'پسند', 'حفاظت', 'بچایا', 'کیوٹ'
+    }
+    PRAISE_PHRASES = ['زندہ دل', 'بہت اچھا', 'بہت خوب', 'boht pyara', 'boht piyara']
 
     # 5. Explicit abuse / slurs (ALWAYS offensive regardless of animal names):
     EXPLICIT_ABUSE = [
@@ -491,9 +496,7 @@ def predict_text_multi_model(text):
         'teri maa', 'teri behan', 'tatti', 'choot', 'lodu', 'lund', 'bhosdike',
         'bhosdi', 'gashti', 'kutti ka', 'kanjri', 'dallay',
         'maderchod', 'madar', 'sister fucker', 'saala', 'saali', 'sala', 'sali',
-        'kutte ki aulad', 'kutte k bachay', 'kuttay k bachay', 'kutte kay bachay', 'kuttay kay bachay',
-        'kutta k bachay', 'kutta ki aulad', 'kutta kay bachay',
-        'gadhe ki aulad', 'gadhe k bachay', 'gadha k bachay', 'gadha ki aulad',
+        'kutte ki aulad', 'kutta ki aulad', 'gadhe ki aulad', 'gadha ki aulad',
         'namoosi', 'namoos', 'zaleel', 'zaleeli',
         'neech', 'neecha', 'paleed', 'gandagi', 'faaltu', 'nikamma', 'nikaamma',
         'badmaash', 'badmash', 'badtameez', 'badtamiz', 'gustakh', 'ghatiya',
@@ -524,14 +527,22 @@ def predict_text_multi_model(text):
         'انسان', 'بندہ', 'بندے', 'آدمی', 'شخص', 'عورت', 'لڑکا', 'لڑکی', 'بھائی', 'بہن', 'دوست'
     }.union(COMMON_NAMES)
 
+    # Offspring idioms that are slurs unless used with animal praise/zoological descriptors
+    ANIMAL_OFFSPRING_SLURS = [
+        'kutte k bachay', 'kuttay k bachay', 'kutte kay bachay', 'kuttay kay bachay',
+        'kutta k bachay', 'kutta kay bachay', 'kutte ke bache', 'kutte k bache',
+        'gadhe k bachay', 'gadha k bachay', 'gadhe kay bachay', 'gadha kay bachay'
+    ]
+
     has_noble_animal = bool(text_words.intersection(NOBLE_PRAISE_ANIMALS))
     has_pejorative_phrase = any(ph in text_lower for ph in PEJORATIVE_ANIMAL_PHRASES)
     has_pejorative_animal = bool(text_words.intersection(PEJORATIVE_ANIMALS)) or has_pejorative_phrase
     has_biological_animal = bool(text_words.intersection(ACTUAL_BIOLOGICAL_ANIMALS))
     has_any_animal = bool(text_words.intersection(ALL_ANIMAL_WORDS)) or any(aw in text_lower for aw in ALL_ANIMAL_WORDS)
-    has_explicit_abuse = any(ab in text_lower for ab in EXPLICIT_ABUSE)
-    has_praise = any(pr in text_lower for pr in PRAISE_DESCRIPTORS)
+    has_praise = bool(text_words.intersection(PRAISE_DESCRIPTORS)) or any(pp in text_lower for pp in PRAISE_PHRASES)
     has_zoological_marker = any(zm in text_lower for zm in ZOOLOGICAL_FACTUAL_MARKERS)
+    has_animal_offspring_slur = any(sl in text_lower for sl in ANIMAL_OFFSPRING_SLURS) and not has_praise and not has_zoological_marker
+    has_explicit_abuse = any(ab in text_lower for ab in EXPLICIT_ABUSE) or has_animal_offspring_slur
     has_human_target = bool(text_words.intersection(HUMAN_TARGET_PRONOUNS)) or any(
         p in text_lower for p in [
             'tum ', 'tu ', 'teri ', 'tera ', 'aap ', 'you ', 'insan ', 'banda ',
@@ -783,7 +794,7 @@ def predict_text_multi_model(text):
     # ── 4. Extract Flagged Offending Word(s) ──
     flagged_words = []
     if has_explicit_abuse:
-        for ab in EXPLICIT_ABUSE:
+        for ab in EXPLICIT_ABUSE + (ANIMAL_OFFSPRING_SLURS if has_animal_offspring_slur else []):
             if ab in text_lower and ab not in flagged_words:
                 flagged_words.append(ab)
 
