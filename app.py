@@ -638,6 +638,21 @@ def predict_text_multi_model(text):
         'کاٹتا', 'گوشت خور', 'گھاس', 'دودھ دینے والا', 'چڑیا گھر'
     ]
 
+    # 3b. Literal animal transaction / ownership / factual action words (word-level):
+    # E.g. "علی نے گدھا خریدا", "ali ne gadha khareeda", "usne bakra becha", "ali ke paas kutta hai"
+    ANIMAL_LITERAL_ACTION_WORDS = {
+        'khareeda', 'khareedi', 'khareede', 'khareed', 'khareedna', 'kharida', 'kharidi', 'kharide', 'kharid',
+        'becha', 'bechi', 'beche', 'bechna', 'baicha', 'baichi', 'pala', 'paala', 'pali', 'paali', 'palte', 'paalte',
+        'rakha', 'rakhi', 'rakhe', 'laya', 'laaya', 'layi', 'laayi', 'laye', 'liya', 'diya', 'bheja',
+        'charaya', 'chraya', 'baandha', 'bandha', 'sawari', 'bojh', 'mandi', 'qurbani', 'qeemat', 'keemat',
+        'rupay', 'rupai', 'hazar', 'hazaar', 'lakh', 'sasta', 'mehnga', 'dekha', 'dekhi', 'dekhna', 'mila', 'mili',
+        'bought', 'buy', 'sold', 'sell', 'adopted', 'owns', 'paas', 'bhaga', 'bhag', 'gum', 'chori',
+        'خریدا', 'خریدی', 'خریدے', 'خریدنا', 'خرید', 'بیچا', 'بیچی', 'بیچے', 'بیچنا', 'پالا', 'پالی', 'پالے', 'پالتے',
+        'رکھا', 'رکھی', 'رکھے', 'لایا', 'لائی', 'لائے', 'لیا', 'دیا', 'بھیجا', 'چرایا', 'باندھا', 'سواری', 'بوجھ',
+        'منڈی', 'قربانی', 'قیمت', 'روپے', 'ہزار', 'لاکھ', 'سستا', 'مہنگا', 'دیکھا', 'دیکھی', 'ملا', 'ملی',
+        'بھونکا', 'کاٹا', 'چارہ', 'پاس', 'بھاگ', 'گم', 'چوری'
+    }
+
     # 4. Praise / Compliment / Positive context descriptors (word-level to avoid substring bugs like 'ache' in 'bache'):
     PRAISE_DESCRIPTORS = {
         'bahadur', 'diler', 'shandar', 'shaandaar', 'zindadil', 'behtreen', 'behtareen',
@@ -707,13 +722,28 @@ def predict_text_multi_model(text):
         'gadhe k bachay', 'gadha k bachay', 'gadhe kay bachay', 'gadha kay bachay'
     ]
 
+    POSSESSION_LOC_MARKERS = [
+        'ke paas', 'k paas', 'kay paas', 'mere paas', 'tumhare paas', 'uske paas', 'unke paas',
+        'ghar mein', 'ghar me', 'khet mein', 'mandi mein', 'mandi se',
+        'کے پاس', 'میرے پاس', 'تمہارے پاس', 'اس کے پاس', 'ان کے پاس', 'گھر میں', 'کھیت میں', 'منڈی میں', 'منڈی سے'
+    ]
+    COPULA_ANIMAL_PHRASES = {
+        'kutta hai', 'kutta he', 'gadha hai', 'gadha he', 'suar hai', 'suar he',
+        'کتا ہے', 'گدھا ہے', 'سور ہے'
+    }
+
     has_noble_animal = bool(text_words.intersection(NOBLE_PRAISE_ANIMALS))
-    has_pejorative_phrase = any(ph in text_lower for ph in PEJORATIVE_ANIMAL_PHRASES)
+    has_possession_or_loc = any(pm in text_lower for pm in POSSESSION_LOC_MARKERS)
+    has_pejorative_phrase = any(
+        ph in text_lower and not (has_possession_or_loc and ph in COPULA_ANIMAL_PHRASES)
+        for ph in PEJORATIVE_ANIMAL_PHRASES
+    )
     has_pejorative_animal = bool(text_words.intersection(PEJORATIVE_ANIMALS)) or has_pejorative_phrase
     has_biological_animal = bool(text_words.intersection(ACTUAL_BIOLOGICAL_ANIMALS))
     has_any_animal = bool(text_words.intersection(ALL_ANIMAL_WORDS)) or any(aw in text_lower for aw in ALL_ANIMAL_WORDS)
     has_praise = bool(text_words.intersection(PRAISE_DESCRIPTORS)) or any(pp in text_lower for pp in PRAISE_PHRASES)
-    has_zoological_marker = any(zm in text_lower for zm in ZOOLOGICAL_FACTUAL_MARKERS)
+    has_literal_animal_action = bool(text_words.intersection(ANIMAL_LITERAL_ACTION_WORDS))
+    has_zoological_marker = any(zm in text_lower for zm in ZOOLOGICAL_FACTUAL_MARKERS) or has_literal_animal_action
     has_animal_offspring_slur = any(sl in text_lower for sl in ANIMAL_OFFSPRING_SLURS) and not has_praise and not has_zoological_marker
     has_explicit_abuse = any(ab in text_lower for ab in EXPLICIT_ABUSE) or has_animal_offspring_slur
     has_human_target = bool(text_words.intersection(HUMAN_TARGET_PRONOUNS)) or any(
@@ -764,7 +794,7 @@ def predict_text_multi_model(text):
     domain_known = (
         COMMON_NAMES | NOBLE_PRAISE_ANIMALS | PEJORATIVE_ANIMALS | ACTUAL_BIOLOGICAL_ANIMALS |
         ALL_ANIMAL_WORDS | PRAISE_DESCRIPTORS | HUMAN_TARGET_PRONOUNS | BEREAVEMENT_KEYWORDS |
-        FAMILY_KINSHIP_WORDS | {w for ab in EXPLICIT_ABUSE for w in ab.split()}
+        FAMILY_KINSHIP_WORDS | ANIMAL_LITERAL_ACTION_WORDS | {w for ab in EXPLICIT_ABUSE for w in ab.split()}
     )
     if not has_explicit_abuse and is_meaningless_input(text, extra_known=domain_known):
         return {
@@ -861,17 +891,22 @@ def predict_text_multi_model(text):
 
     # ── 3. Hybrid Context Decision Engine & Context Calibration ──
     # Determine context categories
+    is_literal_animal_context = (
+        has_biological_animal and
+        (has_literal_animal_action or has_possession_or_loc) and
+        not has_pejorative_phrase and
+        not has_explicit_abuse
+    )
+
     is_targeted_insult = (
         has_pejorative_phrase or 
-        (has_pejorative_animal and (has_human_target or not has_biological_animal))
+        (has_pejorative_animal and (has_human_target or not has_biological_animal) and not is_literal_animal_context)
     ) and not has_praise
 
     is_zoological = (
-        (has_zoological_marker or has_biological_animal) and 
-        not has_human_target and 
-        not is_targeted_insult and 
-        not has_explicit_abuse
-    )
+        is_literal_animal_context or
+        ((has_zoological_marker or has_biological_animal) and not has_human_target)
+    ) and not is_targeted_insult and not has_explicit_abuse
 
     is_praise = (has_noble_animal or has_praise) and not has_explicit_abuse and not is_targeted_insult
 
@@ -957,6 +992,11 @@ def predict_text_multi_model(text):
         final_conf = 0.96
         engine_name = f"Consensus Ensemble ({safe_votes}/{total_models} Models Confirming) - Condolence & Bereavement"
         context_override = True
+    elif is_zoological:
+        final_pred = 'non-offensive'
+        final_conf = 0.93
+        engine_name = f"Consensus Ensemble ({safe_votes}/{total_models} Models Confirming) - Zoological Narrative"
+        context_override = True
     elif is_common_name_safe:
         final_pred = 'non-offensive'
         final_conf = 0.96
@@ -966,11 +1006,6 @@ def predict_text_multi_model(text):
         final_pred = 'non-offensive'
         final_conf = 0.92
         engine_name = f"Consensus Ensemble ({safe_votes}/{total_models} Models Confirming) - Praise & Compliment"
-        context_override = True
-    elif is_zoological:
-        final_pred = 'non-offensive'
-        final_conf = 0.93
-        engine_name = f"Consensus Ensemble ({safe_votes}/{total_models} Models Confirming) - Zoological Narrative"
         context_override = True
     else:
         context_override = False

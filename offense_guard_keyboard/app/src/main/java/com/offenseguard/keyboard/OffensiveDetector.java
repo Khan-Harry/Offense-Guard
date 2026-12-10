@@ -247,7 +247,10 @@ public class OffensiveDetector {
     private static final List<String> ZOOLOGICAL_MARKERS = Arrays.asList(
         "ایک جانور", "ek janwar", "aik janwar", "وفادار جانور", "wafadar janwar", "wafadar", 
         "پالتو", "palto", "paaltu", "animal", "pet", "pets",
-        "جنگلی", "jungli", "چوپایہ", "دودھ", "breed", "nasl", "نسل", "چرند", "پرند", "بیمار"
+        "جنگلی", "jungli", "چوپایہ", "دودھ", "breed", "nasl", "نسل", "چرند", "پرند", "بیمار",
+        "خریدا", "خریدی", "خریدے", "بیچا", "بیچی", "پالا", "پالی", "منڈی", "قربانی", "لایا",
+        "khareeda", "kharida", "becha", "pala", "paala", "mandi", "qurbani", "bought", "sold",
+        "piyare", "pyare", "pyara", "piyara", "cute", "masoom"
     );
 
     // Contextual animal words that are safe in zoological narrative
